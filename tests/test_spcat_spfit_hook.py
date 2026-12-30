@@ -151,3 +151,89 @@ def test_failed_diverged_nonzero_and_timeout_receipts(tmp_path: Path) -> None:
     assert rec_to["status"] == "failed"
     assert rec_to["timed_out"] is True
     assert rec_to["failure_code"] == "TIMEOUT"
+
+
+def test_slot_id_validation_accepts_canonical_and_rejects_invalid(tmp_path: Path) -> None:
+    mod = _load_hook_module()
+    cat_p = tmp_path / "h2_ocs.cat"
+    cat_p.write_text(SAMPLE_CAT, encoding="utf-8", newline="\n")
+
+    valid_slots = (
+        "S01",
+        "S02",
+        "S01_H2_OCS",
+        "S02_HCOOH_OCS",
+        "S01_LaneA",
+        "S02_LaneB",
+        "TEAM_01",
+        "TEAM_42",
+        "TEAM_99",
+    )
+    for slot in valid_slots:
+        assert mod.validate_slot_id(slot) == slot
+        rec = mod.run_spcat_spfit_with_hook(
+            tool="spcat",
+            work_dir=tmp_path,
+            target_id="h2-ocs",
+            run_id=f"spcat_{slot}",
+            slot_id=slot,
+            stem="h2_ocs",
+            parse_only=True,
+        )
+        assert rec["status"] == "finished"
+        assert rec["slot_id"] == slot
+
+    invalid_slots = (
+        "",
+        "   ",
+        " S01",
+        "S01 ",
+        "S03",
+        "S01_INVALID",
+        "../S01",
+        "S01/../../etc/passwd",
+        "TEAM_00",
+        "TEAM_100",
+        "TEAM_1",
+        "student@example.edu",
+        "A12345678",
+    )
+    for bad_slot in invalid_slots:
+        raised = False
+        try:
+            mod.run_spcat_spfit_with_hook(
+                tool="spcat",
+                work_dir=tmp_path,
+                target_id="h2-ocs",
+                run_id="spcat_bad",
+                slot_id=bad_slot,
+                stem="h2_ocs",
+                parse_only=True,
+            )
+        except ValueError:
+            raised = True
+        assert raised, f"Expected ValueError for invalid slot_id {bad_slot!r}"
+
+
+def test_zero_pii_guard_uses_neutral_privacy_wording(tmp_path: Path) -> None:
+    mod = _load_hook_module()
+    cat_p = tmp_path / "h2_ocs.cat"
+    cat_p.write_text(SAMPLE_CAT, encoding="utf-8", newline="\n")
+
+    err_msg = ""
+    try:
+        mod.run_spcat_spfit_with_hook(
+            tool="spcat",
+            work_dir=tmp_path,
+            target_id="student@example.edu",
+            run_id="spcat_pii",
+            slot_id="S01_H2_OCS",
+            stem="h2_ocs",
+            parse_only=True,
+        )
+    except ValueError as exc:
+        err_msg = str(exc)
+
+    assert "PRIVACY_PII_FORBIDDEN" in err_msg
+    assert "FERPA zero-PII guard" in err_msg
+    assert "HC-4" not in err_msg

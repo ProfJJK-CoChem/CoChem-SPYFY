@@ -27,6 +27,18 @@ SCHEMA_RUN_RECEIPT_V1: str = "cochem.run-receipt/1"
 PIPELINE_MATRIX_ID: str = "2026.12.21-v6.0.0-plus-invariant"
 PICKETT_EXTENSIONS: tuple[str, ...] = (".lin", ".par", ".fit", ".cat", ".var", ".int")
 
+CANONICAL_SLOT_IDS: frozenset[str] = frozenset(
+    {
+        "S01",
+        "S02",
+        "S01_H2_OCS",
+        "S02_HCOOH_OCS",
+        "S01_LaneA",
+        "S02_LaneB",
+    }
+)
+_RE_TEAM_SLOT_ID = re.compile(r"^TEAM_(?:0[1-9]|[1-9]\d)$")
+
 _FLOAT_PAT = r"[-+]?(?:\d+\.\d*|\.\d+|\d+)(?:[EeDd][-+]?\d+)?"
 _RE_MW_RMS = re.compile(r"MICROWAVE RMS\s*=\s*(" + _FLOAT_PAT + r")\s*MHz", re.IGNORECASE)
 _RE_END_ITER = re.compile(
@@ -61,6 +73,22 @@ def _sha256_file(path: Path) -> str:
     return digest.hexdigest()
 
 
+def validate_slot_id(slot_id: str) -> str:
+    """Validate `--slot-id` against canonical CHEM 490CDR slots and TEAM_01..TEAM_99."""
+    if not isinstance(slot_id, str):
+        raise ValueError("Invalid slot_id: expected a non-empty canonical slot identifier.")
+    cleaned = slot_id.strip()
+    if not cleaned or cleaned != slot_id:
+        raise ValueError(
+            f"Invalid slot_id {slot_id!r}: empty or whitespace-padded slot identifiers are not allowed."
+        )
+    if cleaned in CANONICAL_SLOT_IDS or _RE_TEAM_SLOT_ID.fullmatch(cleaned):
+        return cleaned
+    raise ValueError(
+        f"Invalid slot_id {slot_id!r}: must be one of {sorted(CANONICAL_SLOT_IDS)} or TEAM_01..TEAM_99."
+    )
+
+
 def _assert_zero_pii(payload: Any, *, path: str = "root") -> None:
     if isinstance(payload, Mapping):
         for k, v in payload.items():
@@ -71,7 +99,7 @@ def _assert_zero_pii(payload: Any, *, path: str = "root") -> None:
     elif isinstance(payload, str):
         for label, pat in _FORBIDDEN_PII_PATTERNS:
             if pat.search(payload):
-                raise ValueError(f"HC-4 zero-PII violation ({label}) detected at {path}")
+                raise ValueError(f"PRIVACY_PII_FORBIDDEN: FERPA zero-PII guard ({label}) detected at {path}")
 
 
 def parse_fit_file(path: Path) -> dict[str, Any]:
@@ -190,6 +218,7 @@ def build_spcat_spfit_receipt(
     tool_norm = tool.strip().lower()
     if tool_norm not in {"spcat", "spfit"}:
         raise ValueError(f"Unsupported Pickett tool {tool!r}; expected 'spcat' or 'spfit'.")
+    slot_id = validate_slot_id(slot_id)
 
     wdir = Path(work_dir).resolve()
     artifacts = collect_pickett_artifacts(wdir, stem=stem)
@@ -314,6 +343,7 @@ def run_spcat_spfit_with_hook(
     output_receipt: Path | str | None = None,
 ) -> dict[str, Any]:
     """Invoke `spcat`/`spfit` (or parse outputs when `parse_only=True`) and emit a receipt JSON."""
+    slot_id = validate_slot_id(slot_id)
     wdir = Path(work_dir).resolve()
     exit_code = 0
     timed_out = False
@@ -385,7 +415,7 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--work-dir", type=Path, required=True)
     parser.add_argument("--target-id", required=True)
     parser.add_argument("--run-id", required=True)
-    parser.add_argument("--slot-id", default="S01")
+    parser.add_argument("--slot-id", default="S01", type=validate_slot_id)
     parser.add_argument("--course-id", default="CHEM490CDR")
     parser.add_argument("--stem", default=None)
     parser.add_argument("--binary", default=None)
